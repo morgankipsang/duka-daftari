@@ -21,6 +21,8 @@ form{display:grid;gap:8px}
 small{color:var(--mute);display:block}.red{color:var(--red);font-weight:700}
 #msg{min-height:1.5em;font-weight:700}
 </style>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#14285a">
 </head>
 <body>
 <main>
@@ -193,5 +195,6 @@ say('Saved.');save();draw();
 draw();
 if(!(window.crypto&&crypto.subtle))say('This browser cannot encrypt. Open the app over https.',1);
 </script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script>
 </body>
 </html>
