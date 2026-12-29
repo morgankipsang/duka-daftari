@@ -4,9 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Duka Daftari: stock and credit</title>
-<link rel="stylesheet" href="styles.css">
-<link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#14285a">
+<meta name="claude:search" content="A stock and customer credit system for a small shop. Record cash, M-Pesa and credit sales, restock items, track what customers owe and take repayments. Styled like a ruled shop ledger (daftari), with data saved on the device.">
+<style>
+:root{color-scheme:light;--bg:#f3f7f2;--card:#fff;--ink:#14285a;--mute:#566284;--rule:#c5d5e2;--red:#b3261e;--on:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101725;--card:#182236;--ink:#e4ebff;--mute:#a3afd0;--rule:#33425f;--red:#ff8f86;--on:#101725}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101725;--card:#182236;--ink:#e4ebff;--mute:#a3afd0;--rule:#33425f;--red:#ff8f86;--on:#101725}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px 16px 16px 28px;border-left:2px solid var(--red);min-height:100vh}
+h1{font:700 1.6rem Georgia,serif;margin:0}h2{font:700 1.15rem Georgia,serif;margin:20px 0 6px}
+nav{display:flex;gap:4px;margin:12px 0}nav button{flex:1;padding:8px 2px}
+input,select,button,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--rule);border-radius:6px;padding:10px;width:100%;min-width:0}
+button{cursor:pointer;width:auto}button.p,nav .on{background:var(--ink);color:var(--on)}
+form{display:grid;gap:8px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--rule);padding:8px 0}
+small{color:var(--mute);display:block}.red{color:var(--red);font-weight:700}
+#msg{min-height:1.5em;font-weight:700}
+</style>
 </head>
 <body>
 <main>
@@ -16,6 +30,168 @@
 <div id="msg" role="status"></div>
 <div id="view"></div>
 </main>
-<script src="app.js"></script>
+<script>
+const KEY='duka-v1',$=id=>document.getElementById(id);
+const SHOPS='duka-shops';
+const blank=()=>({items:[],people:[],log:[]});
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
+let D=blank(),shop=null,tab='Sell',open=null,del=null;
+let key=null,mode='home',pending=null,busy=false,queue=Promise.resolve(),idle;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const ksh=n=>'KSh '+Number(n).toLocaleString('en-KE');
+const say=(t,bad)=>{$('msg').textContent=t;$('msg').className=bad?'red':''};
+const enc=new TextEncoder(),dec=new TextDecoder();
+const b64=a=>{let t='';new Uint8Array(a).forEach(c=>t+=String.fromCharCode(c));return btoa(t)};
+const un=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+const rand=n=>crypto.getRandomValues(new Uint8Array(n));
+const seal=async(k,bytes)=>{const iv=rand(12);return {iv:b64(iv),ct:b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,bytes))}};
+const unseal=async(k,b)=>new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:un(b.iv)},k,un(b.ct)));
+const aes=raw=>crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
+async function derive(secret,salt){
+const m=await crypto.subtle.importKey('raw',enc.encode(secret),'PBKDF2',false,['deriveKey']);
+return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},m,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+const wrap=async(secret,raw)=>{const salt=rand(16);return {salt:b64(salt),...await seal(await derive(secret,salt),raw)}};
+const unwrap=async(secret,w)=>unseal(await derive(secret,un(w.salt)),w);
+const clean=c=>c.toUpperCase().replace(/[^A-Z0-9]/g,'');
+const newCode=()=>[...rand(16)].map(x=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x%32]).join('').match(/.{4}/g).join('-');
+const num=n=>Number(n)||0;
+function tidy(d){
+if(![d.items,d.people,d.log].every(Array.isArray))throw 0;
+d.items.forEach(i=>{i.price=num(i.price);i.qty=num(i.qty);i.low=num(i.low)});
+d.people.forEach(p=>p.limit=num(p.limit));
+d.log.forEach(x=>x.amt=num(x.amt));
+return d;
+}
+const put=x=>{const l=read(SHOPS,[]),n=l.findIndex(y=>y.id===x.id);n<0?l.push(x):l[n]=x;localStorage.setItem(SHOPS,JSON.stringify(l))};
+const save=()=>{const id=shop.id,k=key,text=enc.encode(JSON.stringify(D));
+queue=queue.then(async()=>localStorage.setItem(KEY+':'+id,JSON.stringify(await seal(k,text)))).catch(()=>say('Could not save on this device. Copy a backup now.',1));return queue};
+const owes=id=>D.log.filter(x=>x.who===id).reduce((a,x)=>a+(x.type==='credit'?x.amt:x.type==='repay'?-x.amt:0),0);
+const opts=(a,f)=>a.map(x=>`<option value="${esc(x.id)}">${esc(f(x))}</option>`).join('');
+const inp=(n,l,t='text',x='required')=>`<input name="${n}" type="${t}" placeholder="${l}" aria-label="${l}" ${t==='number'?'min="0" step="1" inputmode="numeric"':''} ${x}>`;
+const form=(id,body,btn)=>`<form data-f="${id}">${body}<button class="p">${btn}</button></form>`;
+const views={
+Sell:()=>D.items.length?form('sell',`<select name="item" aria-label="Item">${opts(D.items,i=>`${i.name}, ${ksh(i.price)} (${i.qty} left)`)}</select>${inp('n','Quantity','number')}<select name="how" aria-label="Payment"><option value="cash">Cash</option><option value="mpesa">M-Pesa</option><option value="credit">Credit (deni)</option></select><select name="who" aria-label="Customer"><option value="">Customer (needed for credit)</option>${opts(D.people,p=>p.name)}</select>${inp('ref','M-Pesa code (optional)','text','')}`,'Record sale')+'<h2>Recent activity</h2>'+(D.log.slice(-8).reverse().map(x=>`<div class="row"><span>${esc(x.text)}<small>${new Date(x.at).toLocaleString('en-KE')}</small></span><b>${ksh(x.amt)}</b></div>`).join('')||'<small>No sales yet.</small>'):'<p>Add your first item under Stock.</p>',
+Stock:()=>D.items.map(i=>`<div class="row"><span>${esc(i.name)}<small>${ksh(i.price)}</small></span><span class="${i.qty<=i.low?'red':''}">${i.qty} left${i.qty<=i.low?', restock':''}</span><button data-del="${esc(i.id)}" class="${del===i.id?'red':''}">${del===i.id?'Confirm delete':'Delete'}</button></div>`).join('')+'<h2>Add item</h2>'+form('item',inp('name','Item name')+inp('price','Selling price (KSh)','number')+inp('qty','Quantity in stock','number')+inp('low','Warn me when stock reaches','number'),'Add item')+(D.items.length?'<h2>Restock</h2>'+form('stock',`<select name="item" aria-label="Item">${opts(D.items,i=>i.name)}</select>`+inp('n','Quantity received','number'),'Add stock'):''),
+Credit:()=>D.people.map(p=>{const b=owes(p.id);return `<div class="row"><span>${esc(p.name)}<small>${esc(p.phone)}, limit ${ksh(p.limit)}</small></span><button data-open="${esc(p.id)}" class="${b?'red':''}">${ksh(b)}</button></div>`+(open===p.id&&b?form('repay',`<input type="hidden" name="who" value="${esc(p.id)}">`+inp('amt','Amount paid (KSh)','number')+inp('ref','M-Pesa code (blank if cash)','text','')+`<small>Reminder to copy and send:</small><textarea readonly rows="3">Habari ${esc(p.name)}, your balance at our shop is ${ksh(b)}. Please pay when you can. Asante.</textarea>`,'Record repayment'):'')}).join('')+'<h2>Add customer</h2>'+form('person',inp('name','Name')+inp('phone','Phone number','tel')+inp('limit','Credit limit (KSh)','number'),'Add customer'),
+Backup:()=>'<p><small>This backup is encrypted. Opening it needs your password or recovery code. Copy it somewhere safe.</small></p><textarea readonly rows="6" id="bk" aria-label="Backup">Preparing…</textarea><h2>Restore</h2>'+form('restore','<textarea name="data" rows="4" required aria-label="Backup to restore" placeholder="Paste a backup of this shop. It replaces current records."></textarea>','Replace records')+'<h2>Change password</h2>'+form('change',inp('old','Current password','password')+pw(),'Change password')
+};
+function draw(){
+if(!shop){
+$('nav').innerHTML='';
+const list=read(SHOPS,[]),sel=`<select name="shop" aria-label="Shop">${opts(list,x=>x.name)}</select>`,back='<p><button data-go="home">Back</button></p>';
+let h,v;
+if(mode==='code'){h='Save your recovery code';v=`<p>Write this down and keep it away from the phone. It is the only way to reset a forgotten password, and it is shown only now.</p><h2>${pending.code}</h2><button class="p" data-done="1">I have written it down</button>`}
+else if(mode==='upgrade'){h='Set a stronger password to encrypt this shop.';v=form('upgrade',pw(),'Secure my shop')+back}
+else if(mode==='reset'){h='Reset a forgotten password';v=form('reset',sel+inp('code','Recovery code')+pw(),'Reset password')+back}
+else{h='Log in to your shop, or sign up a new one.';v=(list.length?'<h2>Log in</h2>'+form('login',sel+inp('pass','Password (or old PIN)','password'),'Log in')+'<p><button data-go="reset">Forgot password?</button></p>':'')+'<h2>Sign up</h2>'+form('signup',inp('name','Shop name')+pw(),'Create shop')+'<h2>Restore a shop</h2>'+form('import','<textarea name="data" rows="3" required aria-label="Shop backup" placeholder="Paste an encrypted backup"></textarea>','Restore shop')}
+$('sum').textContent=h;$('view').innerHTML=v;return;
+}
+const today=new Date().toDateString(),t=D.log.filter(x=>new Date(x.at).toDateString()===today),s=k=>t.filter(x=>k.includes(x.type)).reduce((a,x)=>a+x.amt,0);
+$('sum').textContent=`${shop.name}. Today: ${ksh(s(['cash','mpesa','credit']))} sold, ${ksh(s(['cash','mpesa','repay']))} received. Owed to you: ${ksh(D.people.reduce((a,p)=>a+owes(p.id),0))}.`;
+$('nav').innerHTML=Object.keys(views).map(k=>`<button data-tab="${k}" class="${k===tab?'on':''}">${k}</button>`).join('');
+$('view').innerHTML=views[tab]()+'<p><button data-out="1">Log out</button></p>';
+if(tab==='Backup'){const x=shop;queue.then(async()=>{const t=JSON.stringify({duka:2,shop:{id:x.id,name:x.name,pw:x.pw,rc:x.rc},data:read(KEY+':'+x.id,null)});if($('bk'))$('bk').value=t})}
+}
+async function hash(pin,salt){const b=await crypto.subtle.digest('SHA-256',enc.encode(salt+':'+pin));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+const pw=()=>inp('p1','New password (10 or more characters)','password','required autocomplete="new-password"')+inp('p2','Repeat new password','password','required autocomplete="new-password"');
+const weak=v=>v.p1.length<10?'Use at least 10 characters.':/^\d+$/.test(v.p1)?'Do not use numbers only.':v.p1!==v.p2?'The passwords do not match.':'';
+function lock(msg){shop=key=pending=null;D=blank();mode='home';open=del=null;clearTimeout(idle);draw();say(msg||'')}
+function touch(){clearTimeout(idle);if(shop)idle=setTimeout(()=>lock('Locked after 5 minutes without use.'),300000)}
+function enter(x,k,d){shop=x;key=k;D=d;tab='Sell';mode='home';pending=null;open=del=null;touch()}
+async function secure(x,raw,pass,data){
+const code=newCode();
+x={id:x.id,name:x.name,pw:await wrap(pass,raw),rc:await wrap(clean(code),raw)};
+const k=await aes(raw);
+if(data)localStorage.setItem(KEY+':'+x.id,JSON.stringify(await seal(k,enc.encode(JSON.stringify(data)))));
+put(x);
+pending={x,k,code};mode='code';
+}
+const open_=async(x,k)=>{const b=read(KEY+':'+x.id,null);if(!b)throw 0;return tidy(JSON.parse(dec.decode(await unseal(k,b))))};
+async function attempt(x,fn){
+const wait=Math.ceil(((x.until||0)-Date.now())/1000);
+if(wait>0){say(`Too many tries. Wait ${wait} seconds.`,1);return null}
+try{const out=await fn();x.fails=0;x.until=0;put(x);return out}
+catch(e){x.fails=(x.fails||0)+1;if(x.fails>=5)x.until=Date.now()+60000*2**Math.min(x.fails-5,6);put(x);say('That is not correct.',1);return null}
+}
+async function auth(k,v){
+const list=read(SHOPS,[]),x=list.find(x=>x.id===(v.shop||(shop||pending||{}).id));
+if('p1' in v&&weak(v))return say(weak(v),1);
+if(k==='signup'){
+const name=v.name.trim();
+if(!name)return say('Enter a shop name.',1);
+if(list.some(y=>y.name.toLowerCase()===name.toLowerCase()))return say('That shop name is taken on this device.',1);
+const old=!list.length&&read(KEY,null);
+await secure({id:b64(rand(9)),name},rand(32),v.p1,old?tidy(old):blank());
+if(old)localStorage.removeItem(KEY);
+}
+if(k==='login'){
+if(x.hash){
+const ok=await attempt(x,async()=>{if(await hash(v.pass,x.salt)!==x.hash)throw 0;return true});
+if(!ok)return;
+pending={x};mode='upgrade';
+}else{
+const got=await attempt(x,async()=>{const key=await aes(await unwrap(v.pass,x.pw));return {key,d:await open_(x,key)}});
+if(!got)return;
+enter(x,got.key,got.d);
+}
+}
+if(k==='upgrade'){
+const y=pending.x;
+await secure(y,rand(32),v.p1,tidy(read(KEY+':'+y.id,blank())));
+}
+if(k==='reset'){
+if(x.hash)return say('This shop has no recovery code yet. Log in with its PIN.',1);
+const raw=await attempt(x,()=>unwrap(clean(v.code),x.rc));
+if(!raw)return;
+await secure(x,raw,v.p1);
+}
+if(k==='change'){
+const raw=await attempt(x,()=>unwrap(v.old,x.pw));
+if(!raw)return;
+await queue;await secure(x,raw,v.p1);shop=key=null;D=blank();
+}
+if(k==='import'){
+let b;try{b=JSON.parse(v.data);if(b.duka!==2||!b.shop.pw||!b.shop.rc||!b.data.ct)throw 0}catch(e){return say('That is not a valid encrypted backup.',1)}
+if(list.some(y=>y.id===b.shop.id||y.name===b.shop.name))return say('That shop is already on this device.',1);
+localStorage.setItem(KEY+':'+b.shop.id,JSON.stringify(b.data));put(b.shop);
+draw();return say('Shop restored. Log in with its password.');
+}
+say('');draw();
+}
+document.onkeydown=touch;
+document.onclick=e=>{touch();const b=e.target.closest('button');if(!b||busy)return;
+if(b.dataset.go){mode=b.dataset.go;pending=null;say('');draw()}
+if(b.dataset.done){const p=pending;open_(p.x,p.k).then(d=>{enter(p.x,p.k,d);say('');draw()}).catch(()=>say('Could not open the shop.',1))}if(b.dataset.tab){tab=b.dataset.tab;del=null;say('');draw()}
+if(b.dataset.out)lock();
+if(b.dataset.del){const id=b.dataset.del;if(del!==id){del=id;say('Tap Confirm delete to remove this item. Past sales are kept.');draw()}else{D.items=D.items.filter(i=>i.id!==id);del=null;say('Item deleted.');save();draw()}}if(b.dataset.open){open=b.dataset.open;draw()}};
+document.onsubmit=e=>{
+e.preventDefault();
+const k=e.target.dataset.f,v=Object.fromEntries(new FormData(e.target)),id=Date.now().toString(36),item=D.items.find(i=>i.id===v.item);
+if(busy)return;
+if(['login','signup','reset','upgrade','change','import'].includes(k)){busy=true;say('Please wait…');return auth(k,v).catch(()=>say('Something went wrong. Nothing was changed.',1)).finally(()=>busy=false)}
+const add=(type,amt,text,who)=>D.log.push({type,amt,text,who,at:Date.now()});
+if(k==='item')D.items.push({id,name:v.name,price:+v.price,qty:+v.qty,low:+v.low});
+if(k==='person')D.people.push({id,name:v.name,phone:v.phone,limit:+v.limit});
+if(k==='stock')item.qty+=+v.n;
+if(k==='sell'){
+const n=+v.n,amt=n*item.price,p=D.people.find(x=>x.id===v.who);
+if(n<1||n>item.qty)return say(`Enter 1 to ${item.qty}.`,1);
+if(v.how==='credit'){if(!p)return say('Choose a customer for credit.',1);if(owes(p.id)+amt>p.limit)return say(`This would pass ${p.name}’s credit limit.`,1)}
+item.qty-=n;add(v.how,amt,`${n} × ${item.name}, ${v.how}${p?', '+p.name:''} ${v.ref}`,p&&p.id);
+}
+if(k==='repay'){
+const amt=+v.amt;if(amt<1||amt>owes(v.who))return say(`Enter 1 to ${owes(v.who)}.`,1);
+add('repay',amt,`Repayment, ${D.people.find(x=>x.id===v.who).name} ${v.ref}`,v.who);open=null;
+}
+if(k==='restore'){
+busy=true;
+return (async()=>{let r=JSON.parse(v.data);if(r.duka===2)r=JSON.parse(dec.decode(await unseal(key,r.data)));D=tidy(r);await save();draw();say('Records replaced.')})().catch(()=>say('That is not a valid backup of this shop.',1)).finally(()=>busy=false);
+}
+say('Saved.');save();draw();
+};
+draw();
+if(!(window.crypto&&crypto.subtle))say('This browser cannot encrypt. Open the app over https.',1);
+</script>
 </body>
 </html>
