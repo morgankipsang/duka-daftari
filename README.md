@@ -15,10 +15,11 @@ Offline-first credit and inventory management prototype for small retail shops i
 Then open http://localhost:8000
 
 ## Files
+- supabase.sql: database tables and access rules
 - index.html: interface, screens, rules, encryption and storage
 - sw.js: offline caching (change the cache name after updates)
 - manifest.json, icons/: install settings
 
 ## Limitations
-No server sync. Records are stored in the browser on one device. A lost password and recovery code cannot be recovered.
+Cloud sync is optional (Supabase; run supabase.sql first). Cloud records are not end-to-end encrypted, there is no cloud password reset, and two offline phones can oversell the same stock. A lost password and recovery code cannot be recovered.
 Do not upload backup text or real customer details to this repository.

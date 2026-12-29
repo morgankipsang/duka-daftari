@@ -100,7 +100,7 @@ const pw=()=>inp('p1','New password (10 or more characters)','password','require
 const weak=v=>v.p1.length<10?'Use at least 10 characters.':/^\d+$/.test(v.p1)?'Do not use numbers only.':v.p1!==v.p2?'The passwords do not match.':'';
 function lock(msg){shop=key=pending=null;D=blank();mode='home';open=del=null;clearTimeout(idle);draw();say(msg||'')}
 function touch(){clearTimeout(idle);if(shop)idle=setTimeout(()=>lock('Locked after 5 minutes without use.'),300000)}
-function enter(x,k,d){shop=x;key=k;D=d;tab='Sell';mode='home';pending=null;open=del=null;touch()}
+function enter(x,k,d){shop=x;key=k;D=d;cloudNote='';setTimeout(()=>sync(),500);tab='Sell';mode='home';pending=null;open=del=null;touch()}
 async function secure(x,raw,pass,data){
 const code=newCode();
 x={id:x.id,name:x.name,pw:await wrap(pass,raw),rc:await wrap(clean(code),raw)};
@@ -166,32 +166,133 @@ document.onclick=e=>{touch();const b=e.target.closest('button');if(!b||busy)retu
 if(b.dataset.go){mode=b.dataset.go;pending=null;say('');draw()}
 if(b.dataset.done){const p=pending;open_(p.x,p.k).then(d=>{enter(p.x,p.k,d);say('');draw()}).catch(()=>say('Could not open the shop.',1))}if(b.dataset.tab){tab=b.dataset.tab;del=null;say('');draw()}
 if(b.dataset.out)lock();
-if(b.dataset.del){const id=b.dataset.del;if(del!==id){del=id;say('Tap Confirm delete to remove this item. Past sales are kept.');draw()}else{D.items=D.items.filter(i=>i.id!==id);del=null;say('Item deleted.');save();draw()}}if(b.dataset.open){open=b.dataset.open;draw()}};
+if(b.dataset.sync)sync();
+if(b.dataset.unlink){delete D.cloud.s;save();note('Signed out of cloud.');draw()}
+if(b.dataset.forget){localStorage.removeItem('duka-cloud');draw()}
+if(b.dataset.del){const id=b.dataset.del;if(del!==id){del=id;say('Tap Confirm delete to remove this item. Past sales are kept.');draw()}else{const gone=D.items.find(i=>i.id===id);if(gone)queueOp('products',{...productRow(gone),deleted:true});D.items=D.items.filter(i=>i.id!==id);del=null;say('Item deleted.');save().then(sync);draw()}}if(b.dataset.open){open=b.dataset.open;draw()}};
 document.onsubmit=e=>{
 e.preventDefault();
 const k=e.target.dataset.f,v=Object.fromEntries(new FormData(e.target)),id=Date.now().toString(36),item=D.items.find(i=>i.id===v.item);
 if(busy)return;
+if(k==='cloudsetup'||k==='cloudin'){busy=true;say('Please wait…');return cloudForm(k,v).catch(e=>say(e.message==='Failed to fetch'?'No connection to the server.':e.message,1)).finally(()=>busy=false)}
 if(['login','signup','reset','upgrade','change','import'].includes(k)){busy=true;say('Please wait…');return auth(k,v).catch(()=>say('Something went wrong. Nothing was changed.',1)).finally(()=>busy=false)}
-const add=(type,amt,text,who)=>D.log.push({type,amt,text,who,at:Date.now()});
-if(k==='item')D.items.push({id,name:v.name,price:+v.price,qty:+v.qty,low:+v.low});
-if(k==='person')D.people.push({id,name:v.name,phone:v.phone,limit:+v.limit});
-if(k==='stock')item.qty+=+v.n;
+const add=(type,amt,text,who)=>{const x={id:uid(),type,amt,text,who,at:Date.now()};D.log.push(x);queueOp('transactions',txRow(x))};
+if(k==='item'){const i={id:uid(),name:v.name,price:+v.price,qty:+v.qty,low:+v.low};D.items.push(i);queueOp('products',productRow(i));queueOp('stock_moves',{id:uid(),product_id:i.id,change:i.qty})}
+if(k==='person'){const p={id:uid(),name:v.name,phone:v.phone,limit:+v.limit};D.people.push(p);queueOp('customers',customerRow(p))}
+if(k==='stock'){item.qty+=+v.n;queueOp('stock_moves',{id:uid(),product_id:item.id,change:+v.n})}
 if(k==='sell'){
 const n=+v.n,amt=n*item.price,p=D.people.find(x=>x.id===v.who);
 if(n<1||n>item.qty)return say(`Enter 1 to ${item.qty}.`,1);
 if(v.how==='credit'){if(!p)return say('Choose a customer for credit.',1);if(owes(p.id)+amt>p.limit)return say(`This would pass ${p.name}’s credit limit.`,1)}
-item.qty-=n;add(v.how,amt,`${n} × ${item.name}, ${v.how}${p?', '+p.name:''} ${v.ref}`,p&&p.id);
+item.qty-=n;queueOp('stock_moves',{id:uid(),product_id:item.id,change:-n});add(v.how,amt,`${n} × ${item.name}, ${v.how}${p?', '+p.name:''} ${v.ref}`,p&&p.id);
 }
 if(k==='repay'){
 const amt=+v.amt;if(amt<1||amt>owes(v.who))return say(`Enter 1 to ${owes(v.who)}.`,1);
 add('repay',amt,`Repayment, ${D.people.find(x=>x.id===v.who).name} ${v.ref}`,v.who);open=null;
 }
 if(k==='restore'){
+if(D.cloud)return say('This shop syncs with the cloud, which holds its records. Restore is turned off.',1);
 busy=true;
 return (async()=>{let r=JSON.parse(v.data);if(r.duka===2)r=JSON.parse(dec.decode(await unseal(key,r.data)));D=tidy(r);await save();draw();say('Records replaced.')})().catch(()=>say('That is not a valid backup of this shop.',1)).finally(()=>busy=false);
 }
-say('Saved.');save();draw();
+say('Saved.');save().then(sync);draw();
 };
+// ---------- Cloud sync (Supabase). The app works fully without it. ----------
+// Paste your project URL and PUBLIC (publishable or anon) key here, or enter them under Cloud.
+const CLOUD={url:'',key:''};
+const config=()=>CLOUD.url?CLOUD:read('duka-cloud',CLOUD);
+const uid=()=>b64(rand(12)).replace(/\+/g,'-').replace(/\//g,'_');
+let syncing=false,cloudNote='';
+// Changes wait in D.out, which is saved (encrypted) together with the records.
+function queueOp(table,row){if(D.cloud)D.out.push([table,row])}
+const productRow=i=>({id:i.id,name:i.name,price:i.price,low:i.low,deleted:false});
+const customerRow=p=>({id:p.id,name:p.name,phone:p.phone,credit_limit:p.limit});
+const txRow=x=>({id:x.id||(x.id=uid()),type:x.type,amount:x.amt,note:x.text,customer_id:x.who||null,at:x.at});
+async function call(path,{method='GET',body,token,prefer}={}){
+  const c=config(),h={apikey:c.key,'Content-Type':'application/json'};
+  if(token)h.Authorization='Bearer '+token;
+  if(prefer)h.Prefer=prefer;
+  const r=await fetch(c.url+path,{method,headers:h,body:body&&JSON.stringify(body)});
+  const t=await r.text();let j=null;try{j=t&&JSON.parse(t)}catch(e){}
+  if(!r.ok)throw new Error((j&&(j.msg||j.message||j.error_description))||'Server error '+r.status);
+  return j;
+}
+const session=j=>({access:j.access_token,refresh:j.refresh_token,until:Date.now()+(j.expires_in-60)*1000});
+async function all(table,token){
+  let out=[];
+  for(;;){const page=await call(`/rest/v1/${table}?select=*&order=id&limit=1000&offset=${out.length}`,{token});out=out.concat(page);if(page.length<1000)return out}
+}
+async function sync(){
+  if(syncing||!shop||!D.cloud||!D.cloud.s)return;
+  const d=D,same=()=>D===d; // stop if the shop is locked or changed
+  syncing=true;note('Syncing…');
+  try{
+    if(Date.now()>d.cloud.s.until){
+      const j=await call('/auth/v1/token?grant_type=refresh_token',{method:'POST',body:{refresh_token:d.cloud.s.refresh}});
+      if(!same())return;d.cloud.s=session(j);await save();
+    }
+    const token=d.cloud.s.access;
+    while(d.out.length){
+      const [table,row]=d.out[0],edit=table==='products'||table==='customers';
+      await call(`/rest/v1/${table}?on_conflict=user_id,id`,{method:'POST',token,body:row,prefer:`resolution=${edit?'merge':'ignore'}-duplicates,return=minimal`});
+      if(!same())return;d.out.shift();await save();
+    }
+    const [products,people,moves,tx]=[await all('products',token),await all('customers',token),await all('stock_moves',token),await all('transactions',token)];
+    if(!same()||d.out.length)return; // new changes arrived; next sync handles them
+    const qty={};moves.forEach(m=>qty[m.product_id]=(qty[m.product_id]||0)+Number(m.change));
+    const fresh=tidy({
+      items:products.filter(p=>!p.deleted).map(p=>({id:p.id,name:p.name,price:p.price,low:p.low,qty:qty[p.id]||0})),
+      people:people.map(p=>({id:p.id,name:p.name,phone:p.phone,limit:p.credit_limit})),
+      log:tx.map(x=>({id:x.id,type:x.type,amt:x.amount,text:x.note,who:x.customer_id||undefined,at:Number(x.at)})).sort((a,b)=>a.at-b.at)});
+    const changed=JSON.stringify([d.items,d.people,d.log])!==JSON.stringify([fresh.items,fresh.people,fresh.log]);
+    Object.assign(d,fresh);await save();
+    cloudNote='Synced '+new Date().toLocaleTimeString('en-KE');
+    // Do not redraw over something the person is typing.
+    if(changed&&![...document.querySelectorAll('input:not([type=hidden])')].some(i=>i.value))draw();
+  }catch(e){cloudNote='Not synced: '+(e.message==='Failed to fetch'?'no connection. Changes are saved on this device.':e.message)}
+  finally{syncing=false;if(same())note(cloudNote)}
+}
+function note(t){cloudNote=t;const el=$('cloudnote');if(el)el.textContent=t}
+views.Cloud=()=>{
+  const c=config(),n=`<small id="cloudnote" role="status">${esc(cloudNote)}</small>`;
+  if(!c.url)return '<h2>Connect a server</h2><p><small>Enter your Supabase project details. Use the public key only, never the secret key.</small></p>'+form('cloudsetup',inp('url','Project URL','url')+inp('key','Publishable or anon key'),'Save');
+  if(D.cloud&&D.cloud.s)return `<h2>Cloud sync</h2><p>Signed in as ${esc(D.cloud.email)}. ${D.out.length} change(s) waiting.</p>${n}<p><button class="p" data-sync="1">Sync now</button> <button data-unlink="1">Sign out of cloud</button></p>`;
+  return '<h2>Cloud sync</h2><p><small>Records sent to the server are protected by your cloud account, not by your shop password. To load an existing cloud shop, use a new, empty shop on this phone.</small></p>'+form('cloudin',inp('email','Email','email')+inp('cpass','Cloud password (10 or more)','password')+'<label><input type="checkbox" name="create" style="width:auto"> Create a new cloud account</label>','Connect')+n+(c===CLOUD?'':'<p><button data-forget="1">Change server</button></p>');
+};
+async function cloudForm(k,v){
+  if(k==='cloudsetup'){
+    const url=v.url.trim().replace(/\/+$/,''),key=v.key.trim();
+    let secret=key.startsWith('sb_secret_');try{secret=secret||JSON.parse(atob(key.split('.')[1])).role==='service_role'}catch(e){}
+    if(secret)return say('That is a secret key. Use the public key.',1);
+    if(!url.startsWith('https://'))return say('The URL must start with https://',1);
+    localStorage.setItem('duka-cloud',JSON.stringify({url,key}));say('Saved.');return draw();
+  }
+  const d=D,create=v.create==='on';
+  if(create&&v.cpass.length<10)return say('Use at least 10 characters.',1);
+  const j=await call(create?'/auth/v1/signup':'/auth/v1/token?grant_type=password',{method:'POST',body:{email:v.email,password:v.cpass}});
+  if(D!==d)return;
+  if(!j.access_token)return say('Account created. Confirm it from your email, then connect.',1);
+  const id=j.user.id,token=j.access_token,first=!d.cloud;
+  if(d.cloud&&d.cloud.uid!==id)return say('This shop belongs to a different cloud account.',1);
+  if(first&&(d.items.length||d.people.length||d.log.length)){
+    const q='?select=id&limit=1';
+    if((await call('/rest/v1/products'+q,{token})).length||(await call('/rest/v1/customers'+q,{token})).length)
+      return say('That account already has records. Use a new, empty shop to load them.',1);
+    if(D!==d)return;
+  }
+  d.cloud={uid:id,email:v.email,s:session(j)};
+  if(first){
+    d.out=[];
+    d.items.forEach(i=>{queueOp('products',productRow(i));queueOp('stock_moves',{id:uid(),product_id:i.id,change:i.qty})});
+    d.people.forEach(p=>queueOp('customers',customerRow(p)));
+    // Past sales may mention customers, so they go after them.
+    d.log.forEach(x=>queueOp('transactions',txRow(x)));
+  }
+  await save();say('Connected.');draw();sync();
+}
+window.addEventListener('online',()=>sync());
+setInterval(()=>sync(),60000);
+
 draw();
 if(!(window.crypto&&crypto.subtle))say('This browser cannot encrypt. Open the app over https.',1);
 </script>

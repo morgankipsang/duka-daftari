@@ -1,4 +1,4 @@
-const CACHE='duka-v2'; // change this name after every update
+const CACHE='duka-v3'; // change this name after every update
 const FILES=['./','index.html','manifest.json','icons/192.png','icons/512.png'];
 self.addEventListener('install',e=>{self.skipWaiting();
   e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES.map(f=>new Request(f,{cache:'reload'})))))});
