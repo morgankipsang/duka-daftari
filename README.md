@@ -22,5 +22,9 @@ Then open http://localhost:8000
 - manifest.json, icons/: install settings
 
 ## Limitations
-Cloud sync is optional (Supabase; run supabase.sql first). Cloud records are not end-to-end encrypted, there is no cloud password reset, and two offline phones can oversell the same stock. A lost password and recovery code cannot be recovered.
+- Cloud records are not end-to-end encrypted.
+- Two offline phones can still oversell; the app warns after they sync.
+- Cloud password reset emails need custom SMTP for anyone outside the Supabase team.
+- A lost shop password and recovery code cannot open the local shop. A synced shop can be downloaded into a new shop with the cloud account.
+
 Do not upload backup text or real customer details to this repository.

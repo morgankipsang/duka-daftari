@@ -84,6 +84,7 @@ Credit:()=>D.people.map(p=>{const b=owes(p.id);return `<div class="row"><span>${
 Backup:()=>'<p><small>This backup is encrypted. Opening it needs your password or recovery code. Copy it somewhere safe.</small></p><textarea readonly rows="6" id="bk" aria-label="Backup">Preparing…</textarea><h2>Restore</h2>'+form('restore','<textarea name="data" rows="4" required aria-label="Backup to restore" placeholder="Paste a backup of this shop. It replaces current records."></textarea>','Replace records')+'<h2>Change password</h2>'+form('change',inp('old','Current password','password')+pw(),'Change password')
 };
 function draw(){
+if(resetToken){$('nav').innerHTML='';$('sum').textContent='Set a new cloud password';$('view').innerHTML=form('newcloud',pw(),'Save cloud password');return}
 if(!shop){
 $('nav').innerHTML='';
 const list=read(SHOPS,[]),sel=`<select name="shop" aria-label="Shop">${opts(list,x=>x.name)}</select>`,back='<p><button data-go="home">Back</button></p>';
@@ -96,6 +97,8 @@ $('sum').textContent=h;$('view').innerHTML=v;return;
 }
 const today=new Date().toDateString(),t=D.log.filter(x=>new Date(x.at).toDateString()===today),s=k=>t.filter(x=>k.includes(x.type)).reduce((a,x)=>a+value(x),0);
 $('sum').textContent=`${shop.name}. Today: ${ksh(s(['cash','mpesa','credit']))} sold, ${ksh(s(['cash','mpesa','repay']))} received. Owed to you: ${ksh(D.people.reduce((a,p)=>a+owes(p.id),0))}.`;
+const warn=[...D.items.filter(i=>i.qty<0).map(i=>`${i.name} is oversold by ${-i.qty}. Recount it under Stock, Edit.`),...D.people.filter(p=>owes(p.id)>p.limit).map(p=>`${p.name} owes more than the credit limit.`)];
+if(warn.length)$('sum').textContent+=' WARNING: '+warn.join(' ');
 $('nav').innerHTML=Object.keys(views).map(k=>`<button data-tab="${k}" class="${k===tab?'on':''}">${k}</button>`).join('');
 $('view').innerHTML=views[tab]()+'<p><button data-out="1">Log out</button></p>';
 if(tab==='Backup'){const x=shop;queue.then(async()=>{const t=JSON.stringify({duka:2,shop:{id:x.id,name:x.name,pw:x.pw,rc:x.rc},data:read(KEY+':'+x.id,null)});if($('bk'))$('bk').value=t})}
@@ -188,7 +191,7 @@ document.onsubmit=e=>{
 e.preventDefault();
 const k=e.target.dataset.f,v=Object.fromEntries(new FormData(e.target)),id=Date.now().toString(36),item=D.items.find(i=>i.id===v.item);
 if(busy)return;
-if(k==='cloudsetup'||k==='cloudin'){busy=true;say('Please wait…');return cloudForm(k,v).catch(e=>say(e.message==='Failed to fetch'?'No connection to the server.':e.message,1)).finally(()=>busy=false)}
+if(['cloudsetup','cloudin','cloudforgot','newcloud'].includes(k)){busy=true;say('Please wait…');return cloudForm(k,v).catch(e=>say(e.message==='Failed to fetch'?'No connection to the server.':e.message,1)).finally(()=>busy=false)}
 if(['login','signup','reset','upgrade','change','import'].includes(k)){busy=true;say('Please wait…');return auth(k,v).catch(()=>say('Something went wrong. Nothing was changed.',1)).finally(()=>busy=false)}
 for(const f of ['price','qty','low','limit','n','amt'])if(f in v&&!(Number.isInteger(+v[f])&&+v[f]>=0&&+v[f]<=100000000))return say('Use whole numbers from 0 to 100,000,000.',1);
 if('name' in v){v.name=v.name.trim();if(!v.name)return say('Enter a name.',1);
@@ -229,6 +232,12 @@ const CLOUD={url:'',key:''};
 const config=()=>CLOUD.url?CLOUD:read('duka-cloud',CLOUD);
 const uid=()=>b64(rand(12)).replace(/\+/g,'-').replace(/\//g,'_');
 let syncing=false,cloudNote='';
+const SITE='https://morgankipsang.github.io/duka-daftari/';
+let resetToken=null,resetError='';
+if(window.location&&location.hash){const h=new URLSearchParams(location.hash.slice(1));
+if(h.get('type')==='recovery')resetToken=h.get('access_token');
+resetError=h.get('error_description')||'';
+if(resetToken||resetError)history.replaceState(null,'',location.pathname);}
 // Changes wait in D.out, which is saved (encrypted) together with the records.
 function queueOp(table,row){if(D.cloud)D.out.push([table,row])}
 const productRow=i=>({id:i.id,name:i.name,price:i.price,low:i.low,deleted:false});
@@ -286,7 +295,7 @@ views.Cloud=()=>{
   const c=config(),n=`<small id="cloudnote" role="status">${esc(cloudNote)}</small>`;
   if(!c.url)return '<h2>Connect a server</h2><p><small>Enter your Supabase project details. Use the public key only, never the secret key.</small></p>'+form('cloudsetup',inp('url','Project URL','url')+inp('key','Publishable or anon key'),'Save');
   if(D.cloud&&D.cloud.s)return `<h2>Cloud sync</h2><p>Signed in as ${esc(D.cloud.email)}. ${D.out.length} change(s) waiting.</p>${n}<p><button class="p" data-sync="1">Sync now</button> <button data-unlink="1">Sign out of cloud</button></p>`;
-  return '<h2>Cloud sync</h2><p><small>Records sent to the server are protected by your cloud account, not by your shop password. To load an existing cloud shop, use a new, empty shop on this phone.</small></p>'+form('cloudin',inp('email','Email','email')+inp('cpass','Cloud password (10 or more)','password')+'<label><input type="checkbox" name="create" style="width:auto"> Create a new cloud account</label>','Connect')+n+(c===CLOUD?'':'<p><button data-forget="1">Change server</button></p>');
+  return '<h2>Cloud sync</h2><p><small>Records sent to the server are protected by your cloud account, not by your shop password. To load an existing cloud shop, use a new, empty shop on this phone.</small></p>'+form('cloudin',inp('email','Email','email')+inp('cpass','Cloud password (10 or more)','password')+'<label><input type="checkbox" name="create" style="width:auto"> Create a new cloud account</label>','Connect')+'<h2>Forgot cloud password?</h2>'+form('cloudforgot',inp('email','Email','email'),'Email me a reset link')+n+(c===CLOUD?'':'<p><button data-forget="1">Change server</button></p>');
 };
 async function cloudForm(k,v){
   if(k==='cloudsetup'){
@@ -296,7 +305,10 @@ async function cloudForm(k,v){
     if(!url.startsWith('https://'))return say('The URL must start with https://',1);
     localStorage.setItem('duka-cloud',JSON.stringify({url,key}));say('Saved.');return draw();
   }
-  const d=D,create=v.create==='on';
+  if(k==='cloudforgot'){await call('/auth/v1/recover?redirect_to='+encodeURIComponent(SITE),{method:'POST',body:{email:v.email}});return say('If that account exists, a link was sent. Open it on this phone.')}
+if(k==='newcloud'){if(weak(v))return say(weak(v),1);
+await call('/auth/v1/user',{method:'PUT',token:resetToken,body:{password:v.p1}});resetToken=null;draw();return say('Cloud password changed. Log in to your shop, then connect under Cloud.')}
+const d=D,create=v.create==='on';
   if(create&&v.cpass.length<10)return say('Use at least 10 characters.',1);
   const j=await call(create?'/auth/v1/signup':'/auth/v1/token?grant_type=password',{method:'POST',body:{email:v.email,password:v.cpass}});
   if(D!==d)return;
@@ -320,9 +332,11 @@ async function cloudForm(k,v){
   await save();say('Connected.');draw();sync();
 }
 window.addEventListener('online',()=>sync());
-setInterval(()=>sync(),60000);
+setInterval(()=>sync(),15000);
+if(window.document&&document.addEventListener)document.addEventListener('visibilitychange',()=>sync());
 
 draw();
+if(resetError)say(resetError,1);
 if(!(window.crypto&&crypto.subtle))say('This browser cannot encrypt. Open the app over https.',1);
 </script>
 <script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script>
