@@ -68,14 +68,19 @@ return d;
 const put=x=>{const l=read(SHOPS,[]),n=l.findIndex(y=>y.id===x.id);n<0?l.push(x):l[n]=x;localStorage.setItem(SHOPS,JSON.stringify(l))};
 const save=()=>{const id=shop.id,k=key,text=enc.encode(JSON.stringify(D));
 queue=queue.then(async()=>localStorage.setItem(KEY+':'+id,JSON.stringify(await seal(k,text)))).catch(()=>say('Could not save on this device. Copy a backup now.',1));return queue};
-const owes=id=>D.log.filter(x=>x.who===id).reduce((a,x)=>a+(x.type==='credit'?x.amt:x.type==='repay'?-x.amt:0),0);
+const isRev=x=>String(x.id).startsWith('R~'),value=x=>isRev(x)?-x.amt:x.amt;
+const reversed=x=>D.log.some(y=>y.id==='R~'+x.id);
+const owes=id=>D.log.filter(x=>x.who===id).reduce((a,x)=>a+(x.type==='credit'?value(x):x.type==='repay'?-value(x):0),0);
+let edit=null,armed=null;
+const field=(n,label,val,t='text')=>`<label><small>${label}</small>${inp(n,label,t,`required value="${esc(val)}"`)}</label>`;
+const same=(list,name,id)=>list.some(x=>x.id!==id&&x.name.trim().toLowerCase()===name.toLowerCase());
 const opts=(a,f)=>a.map(x=>`<option value="${esc(x.id)}">${esc(f(x))}</option>`).join('');
 const inp=(n,l,t='text',x='required')=>`<input name="${n}" type="${t}" placeholder="${l}" aria-label="${l}" ${t==='number'?'min="0" step="1" inputmode="numeric"':''} ${x}>`;
 const form=(id,body,btn)=>`<form data-f="${id}">${body}<button class="p">${btn}</button></form>`;
 const views={
-Sell:()=>D.items.length?form('sell',`<select name="item" aria-label="Item">${opts(D.items,i=>`${i.name}, ${ksh(i.price)} (${i.qty} left)`)}</select>${inp('n','Quantity','number')}<select name="how" aria-label="Payment"><option value="cash">Cash</option><option value="mpesa">M-Pesa</option><option value="credit">Credit (deni)</option></select><select name="who" aria-label="Customer"><option value="">Customer (needed for credit)</option>${opts(D.people,p=>p.name)}</select>${inp('ref','M-Pesa code (optional)','text','')}`,'Record sale')+'<h2>Recent activity</h2>'+(D.log.slice(-8).reverse().map(x=>`<div class="row"><span>${esc(x.text)}<small>${new Date(x.at).toLocaleString('en-KE')}</small></span><b>${ksh(x.amt)}</b></div>`).join('')||'<small>No sales yet.</small>'):'<p>Add your first item under Stock.</p>',
-Stock:()=>D.items.map(i=>`<div class="row"><span>${esc(i.name)}<small>${ksh(i.price)}</small></span><span class="${i.qty<=i.low?'red':''}">${i.qty} left${i.qty<=i.low?', restock':''}</span><button data-del="${esc(i.id)}" class="${del===i.id?'red':''}">${del===i.id?'Confirm delete':'Delete'}</button></div>`).join('')+'<h2>Add item</h2>'+form('item',inp('name','Item name')+inp('price','Selling price (KSh)','number')+inp('qty','Quantity in stock','number')+inp('low','Warn me when stock reaches','number'),'Add item')+(D.items.length?'<h2>Restock</h2>'+form('stock',`<select name="item" aria-label="Item">${opts(D.items,i=>i.name)}</select>`+inp('n','Quantity received','number'),'Add stock'):''),
-Credit:()=>D.people.map(p=>{const b=owes(p.id);return `<div class="row"><span>${esc(p.name)}<small>${esc(p.phone)}, limit ${ksh(p.limit)}</small></span><button data-open="${esc(p.id)}" class="${b?'red':''}">${ksh(b)}</button></div>`+(open===p.id&&b?form('repay',`<input type="hidden" name="who" value="${esc(p.id)}">`+inp('amt','Amount paid (KSh)','number')+inp('ref','M-Pesa code (blank if cash)','text','')+`<small>Reminder to copy and send:</small><textarea readonly rows="3">Habari ${esc(p.name)}, your balance at our shop is ${ksh(b)}. Please pay when you can. Asante.</textarea>`,'Record repayment'):'')}).join('')+'<h2>Add customer</h2>'+form('person',inp('name','Name')+inp('phone','Phone number','tel')+inp('limit','Credit limit (KSh)','number'),'Add customer'),
+Sell:()=>D.items.length?form('sell',`<select name="item" aria-label="Item">${opts(D.items,i=>`${i.name}, ${ksh(i.price)} (${i.qty} left)`)}</select>${inp('n','Quantity','number')}<select name="how" aria-label="Payment"><option value="cash">Cash</option><option value="mpesa">M-Pesa</option><option value="credit">Credit (deni)</option></select><select name="who" aria-label="Customer"><option value="">Customer (needed for credit)</option>${opts(D.people,p=>p.name)}</select>${inp('ref','M-Pesa code (optional)','text','')}`,'Record sale')+'<h2>Recent activity</h2>'+(D.log.slice(-20).reverse().map(x=>`<div class="row"><span>${esc(x.text)}<small>${new Date(x.at).toLocaleString('en-KE')}</small></span><b>${ksh(value(x))}</b>${isRev(x)?'':reversed(x)?'<small>Reversed</small>':`<button data-rev="${esc(x.id)}" class="${armed==='rev'+x.id?'red':''}">${armed==='rev'+x.id?'Confirm':'Reverse'}</button>`}</div>`).join('')||'<small>No sales yet.</small>'):'<p>Add your first item under Stock.</p>',
+Stock:()=>D.items.map(i=>`<div class="row"><span>${esc(i.name)}<small>${ksh(i.price)}</small></span><span class="${i.qty<=i.low?'red':''}">${i.qty} left${i.qty<=i.low?', restock':''}</span><button data-edit="${esc(i.id)}">Edit</button><button data-del="${esc(i.id)}" class="${del===i.id?'red':''}">${del===i.id?'Confirm delete':'Delete'}</button></div>`+(edit===i.id?form('edititem',`<input type="hidden" name="id" value="${esc(i.id)}">`+field('name','Item name',i.name)+field('price','Selling price (KSh)',i.price,'number')+field('qty','Correct stock count',i.qty,'number')+field('low','Warn when stock reaches',i.low,'number'),'Save changes'):'')).join('')+'<h2>Add item</h2>'+form('item',inp('name','Item name')+inp('price','Selling price (KSh)','number')+inp('qty','Quantity in stock','number')+inp('low','Warn me when stock reaches','number'),'Add item')+(D.items.length?'<h2>Restock</h2>'+form('stock',`<select name="item" aria-label="Item">${opts(D.items,i=>i.name)}</select>`+inp('n','Quantity received','number'),'Add stock'):''),
+Credit:()=>D.people.map(p=>{const b=owes(p.id);return `<div class="row"><span>${esc(p.name)}<small>${esc(p.phone)}, limit ${ksh(p.limit)}</small></span><button data-open="${esc(p.id)}" class="${b?'red':''}">${ksh(b)}</button><button data-edit="${esc(p.id)}">Edit</button></div>`+(edit===p.id?form('editperson',`<input type="hidden" name="id" value="${esc(p.id)}">`+field('name','Name',p.name)+field('phone','Phone number',p.phone,'tel')+field('limit','Credit limit (KSh)',p.limit,'number'),'Save changes'):'')+(open===p.id&&b?form('repay',`<input type="hidden" name="who" value="${esc(p.id)}">`+inp('amt','Amount paid (KSh)','number')+inp('ref','M-Pesa code (blank if cash)','text','')+`<small>Reminder to copy and send:</small><textarea readonly rows="3">Habari ${esc(p.name)}, your balance at our shop is ${ksh(b)}. Please pay when you can. Asante.</textarea>`,'Record repayment'):'')}).join('')+'<h2>Add customer</h2>'+form('person',inp('name','Name')+inp('phone','Phone number','tel')+inp('limit','Credit limit (KSh)','number'),'Add customer'),
 Backup:()=>'<p><small>This backup is encrypted. Opening it needs your password or recovery code. Copy it somewhere safe.</small></p><textarea readonly rows="6" id="bk" aria-label="Backup">Preparing…</textarea><h2>Restore</h2>'+form('restore','<textarea name="data" rows="4" required aria-label="Backup to restore" placeholder="Paste a backup of this shop. It replaces current records."></textarea>','Replace records')+'<h2>Change password</h2>'+form('change',inp('old','Current password','password')+pw(),'Change password')
 };
 function draw(){
@@ -89,7 +94,7 @@ else if(mode==='reset'){h='Reset a forgotten password';v=form('reset',sel+inp('c
 else{h='Log in to your shop, or sign up a new one.';v=(list.length?'<h2>Log in</h2>'+form('login',sel+inp('pass','Password (or old PIN)','password'),'Log in')+'<p><button data-go="reset">Forgot password?</button></p>':'')+'<h2>Sign up</h2>'+form('signup',inp('name','Shop name')+pw(),'Create shop')+'<h2>Restore a shop</h2>'+form('import','<textarea name="data" rows="3" required aria-label="Shop backup" placeholder="Paste an encrypted backup"></textarea>','Restore shop')}
 $('sum').textContent=h;$('view').innerHTML=v;return;
 }
-const today=new Date().toDateString(),t=D.log.filter(x=>new Date(x.at).toDateString()===today),s=k=>t.filter(x=>k.includes(x.type)).reduce((a,x)=>a+x.amt,0);
+const today=new Date().toDateString(),t=D.log.filter(x=>new Date(x.at).toDateString()===today),s=k=>t.filter(x=>k.includes(x.type)).reduce((a,x)=>a+value(x),0);
 $('sum').textContent=`${shop.name}. Today: ${ksh(s(['cash','mpesa','credit']))} sold, ${ksh(s(['cash','mpesa','repay']))} received. Owed to you: ${ksh(D.people.reduce((a,p)=>a+owes(p.id),0))}.`;
 $('nav').innerHTML=Object.keys(views).map(k=>`<button data-tab="${k}" class="${k===tab?'on':''}">${k}</button>`).join('');
 $('view').innerHTML=views[tab]()+'<p><button data-out="1">Log out</button></p>';
@@ -164,8 +169,17 @@ say('');draw();
 document.onkeydown=touch;
 document.onclick=e=>{touch();const b=e.target.closest('button');if(!b||busy)return;
 if(b.dataset.go){mode=b.dataset.go;pending=null;say('');draw()}
-if(b.dataset.done){const p=pending;open_(p.x,p.k).then(d=>{enter(p.x,p.k,d);say('');draw()}).catch(()=>say('Could not open the shop.',1))}if(b.dataset.tab){tab=b.dataset.tab;del=null;say('');draw()}
+if(b.dataset.done){const p=pending;open_(p.x,p.k).then(d=>{enter(p.x,p.k,d);say('');draw()}).catch(()=>say('Could not open the shop.',1))}if(b.dataset.tab){tab=b.dataset.tab;del=edit=armed=null;say('');draw()}
 if(b.dataset.out)lock();
+if(b.dataset.edit){edit=edit===b.dataset.edit?null:b.dataset.edit;draw()}
+if(b.dataset.rev){const x=D.log.find(y=>y.id===b.dataset.rev);if(!x||reversed(x))return;
+if(armed!=='rev'+x.id){armed='rev'+x.id;say('Tap Confirm to reverse this record.');return draw()}
+armed=null;
+if(x.type==='credit'&&owes(x.who)<x.amt){say('The customer has already paid some of this. Reverse the repayment first.',1);return draw()}
+const rid='R~'+x.id,item=D.items.find(i=>i.id===x.item),rec={id:rid,type:x.type,amt:x.amt,text:'Reversed: '+x.text,who:x.who,at:Date.now()};
+if(item){item.qty+=x.n;queueOp('stock_moves',{id:rid,product_id:item.id,change:x.n})}
+D.log.push(rec);queueOp('transactions',txRow(rec));
+say(item||x.type==='repay'?'Reversed.':'Money reversed. Check the stock count under Stock, Edit.');save().then(sync);draw()}
 if(b.dataset.sync)sync();
 if(b.dataset.unlink){delete D.cloud.s;save();note('Signed out of cloud.');draw()}
 if(b.dataset.forget){localStorage.removeItem('duka-cloud');draw()}
@@ -176,7 +190,17 @@ const k=e.target.dataset.f,v=Object.fromEntries(new FormData(e.target)),id=Date.
 if(busy)return;
 if(k==='cloudsetup'||k==='cloudin'){busy=true;say('Please wait…');return cloudForm(k,v).catch(e=>say(e.message==='Failed to fetch'?'No connection to the server.':e.message,1)).finally(()=>busy=false)}
 if(['login','signup','reset','upgrade','change','import'].includes(k)){busy=true;say('Please wait…');return auth(k,v).catch(()=>say('Something went wrong. Nothing was changed.',1)).finally(()=>busy=false)}
-const add=(type,amt,text,who)=>{const x={id:uid(),type,amt,text,who,at:Date.now()};D.log.push(x);queueOp('transactions',txRow(x))};
+for(const f of ['price','qty','low','limit','n','amt'])if(f in v&&!(Number.isInteger(+v[f])&&+v[f]>=0&&+v[f]<=100000000))return say('Use whole numbers from 0 to 100,000,000.',1);
+if('name' in v){v.name=v.name.trim();if(!v.name)return say('Enter a name.',1);
+if(same(k==='item'||k==='edititem'?D.items:D.people,v.name,v.id))return say('That name already exists.',1)}
+if('price' in v&&+v.price<1)return say('The price must be at least KSh 1.',1);
+if(k==='stock'&&+v.n<1)return say('Enter at least 1.',1);
+if(v.ref){v.ref=v.ref.trim().toUpperCase();if(v.ref&&!/^[A-Z0-9]{10}$/.test(v.ref))return say('An M-Pesa code has 10 letters and numbers.',1);
+if(v.ref&&D.log.some(x=>!isRev(x)&&!reversed(x)&&x.text.endsWith(v.ref)))return say('That M-Pesa code is already recorded.',1)}
+const sure=text=>{const sig=k+JSON.stringify(v);if(armed===sig){armed=null;return true}armed=sig;say(text+' Tap the button again to confirm.');return false};
+if(k==='edititem'){const i=D.items.find(i=>i.id===v.id);if(!i)return;const diff=+v.qty-i.qty;Object.assign(i,{name:v.name,price:+v.price,low:+v.low,qty:+v.qty});queueOp('products',productRow(i));if(diff)queueOp('stock_moves',{id:uid(),product_id:i.id,change:diff});edit=null}
+if(k==='editperson'){const p=D.people.find(p=>p.id===v.id);if(!p)return;Object.assign(p,{name:v.name,phone:v.phone.trim(),limit:+v.limit});queueOp('customers',customerRow(p));edit=null}
+const add=(type,amt,text,who,extra)=>{const x={id:uid(),type,amt,text,who,at:Date.now(),...extra};D.log.push(x);queueOp('transactions',txRow(x))};
 if(k==='item'){const i={id:uid(),name:v.name,price:+v.price,qty:+v.qty,low:+v.low};D.items.push(i);queueOp('products',productRow(i));queueOp('stock_moves',{id:uid(),product_id:i.id,change:i.qty})}
 if(k==='person'){const p={id:uid(),name:v.name,phone:v.phone,limit:+v.limit};D.people.push(p);queueOp('customers',customerRow(p))}
 if(k==='stock'){item.qty+=+v.n;queueOp('stock_moves',{id:uid(),product_id:item.id,change:+v.n})}
@@ -184,10 +208,12 @@ if(k==='sell'){
 const n=+v.n,amt=n*item.price,p=D.people.find(x=>x.id===v.who);
 if(n<1||n>item.qty)return say(`Enter 1 to ${item.qty}.`,1);
 if(v.how==='credit'){if(!p)return say('Choose a customer for credit.',1);if(owes(p.id)+amt>p.limit)return say(`This would pass ${p.name}’s credit limit.`,1)}
-item.qty-=n;queueOp('stock_moves',{id:uid(),product_id:item.id,change:-n});add(v.how,amt,`${n} × ${item.name}, ${v.how}${p?', '+p.name:''} ${v.ref}`,p&&p.id);
+if(!sure(`${n} × ${item.name} = ${ksh(amt)}, ${v.how}${v.how==='credit'?' to '+p.name:''}.`))return;
+const sid=uid();item.qty-=n;queueOp('stock_moves',{id:sid,product_id:item.id,change:-n});add(v.how,amt,`${n} × ${item.name}, ${v.how}${p?', '+p.name:''} ${v.ref}`,p&&p.id,{id:sid,item:item.id,n});
 }
 if(k==='repay'){
 const amt=+v.amt;if(amt<1||amt>owes(v.who))return say(`Enter 1 to ${owes(v.who)}.`,1);
+if(!sure(`Repayment of ${ksh(amt)}.`))return;
 add('repay',amt,`Repayment, ${D.people.find(x=>x.id===v.who).name} ${v.ref}`,v.who);open=null;
 }
 if(k==='restore'){
@@ -222,6 +248,9 @@ async function all(table,token){
   let out=[];
   for(;;){const page=await call(`/rest/v1/${table}?select=*&order=id&limit=1000&offset=${out.length}`,{token});out=out.concat(page);if(page.length<1000)return out}
 }
+const saleLink=(moves,id)=>{const m=moves.find(m=>m.id===id);return m?{item:m.product_id,n:-Number(m.change)}:{}};
+// Two open tabs would overwrite each other's records.
+window.addEventListener('storage',e=>{if(shop&&e.key===KEY+':'+shop.id)lock('Locked because this shop is open in another tab.')});
 async function sync(){
   if(syncing||!shop||!D.cloud||!D.cloud.s)return;
   const d=D,same=()=>D===d; // stop if the shop is locked or changed
@@ -243,7 +272,7 @@ async function sync(){
     const fresh=tidy({
       items:products.filter(p=>!p.deleted).map(p=>({id:p.id,name:p.name,price:p.price,low:p.low,qty:qty[p.id]||0})),
       people:people.map(p=>({id:p.id,name:p.name,phone:p.phone,limit:p.credit_limit})),
-      log:tx.map(x=>({id:x.id,type:x.type,amt:x.amount,text:x.note,who:x.customer_id||undefined,at:Number(x.at)})).sort((a,b)=>a.at-b.at)});
+      log:tx.map(x=>({...saleLink(moves,x.id),id:x.id,type:x.type,amt:x.amount,text:x.note,who:x.customer_id||undefined,at:Number(x.at)})).sort((a,b)=>a.at-b.at)});
     const changed=JSON.stringify([d.items,d.people,d.log])!==JSON.stringify([fresh.items,fresh.people,fresh.log]);
     Object.assign(d,fresh);await save();
     cloudNote='Synced '+new Date().toLocaleTimeString('en-KE');

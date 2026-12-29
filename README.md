@@ -6,7 +6,8 @@ Offline-first credit and inventory management prototype for small retail shops i
 - Shop sign up and login, with password reset by recovery code
 - Encrypted records on the device (PBKDF2 and AES-256-GCM)
 - Cash, M-Pesa and credit sales (M-Pesa codes are typed in by hand)
-- Stock with low-stock warnings and item deletion
+- Stock with low-stock warnings, editing and deletion
+- Sale and repayment confirmation, reversal, and input checks
 - Customer credit limits, repayments and reminder text
 - Encrypted backup and restore; works offline after the first visit
 
